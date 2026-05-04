@@ -1,0 +1,149 @@
+stages:
+  - build
+  - test
+  - dast
+  - report
+
+variables:
+  DOCKER_HOST: unix:///var/run/docker.sock
+  IMAGE_NAME: django.nv:test
+
+hadolint:
+  stage: build
+  image: docker:latest
+  script:
+    - docker run --rm -i hadolint/hadolint hadolint --format json - < Dockerfile > hadolint-results.json || true
+    - cat hadolint-results.json
+    - docker build -t "$IMAGE_NAME" .
+  artifacts:
+    paths:
+      - hadolint-results.json
+    when: always
+
+trivy:
+  stage: test
+  image: docker:latest
+  script:
+    - docker run --rm
+      -v /var/run/docker.sock:/var/run/docker.sock
+      -v "$(pwd)":/output
+      aquasec/trivy image
+      --format json
+      -o /output/trivy-report.json
+      "$IMAGE_NAME" || true
+  artifacts:
+    paths:
+      - trivy-report.json
+    when: always
+
+docker-bench:
+  stage: test
+  image: docker:latest
+  script:
+    - docker run --rm --net host --pid host
+      -v /var/run/docker.sock:/var/run/docker.sock
+      -v /etc:/etc:ro
+      -v /usr/bin/containerd:/usr/bin/containerd:ro
+      -v /usr/bin/runc:/usr/bin/runc:ro
+      -v /usr/lib/systemd:/usr/lib/systemd:ro
+      -v /var/lib/docker:/var/lib/docker:ro
+      docker/docker-bench-security > docker-bench-results.txt 2>&1 || true
+    - cat docker-bench-results.txt
+  artifacts:
+    paths:
+      - docker-bench-results.txt
+    when: always
+
+inspec:
+  stage: test
+  image: docker:latest
+  script:
+    - docker rm -f django-inspec 2>/dev/null || true
+    - docker run -d --name django-inspec "$IMAGE_NAME" sleep 3600
+    - CONTAINER_ID=$(docker inspect --format='{{.Id}}' django-inspec)
+    - docker run --rm
+      -v /var/run/docker.sock:/var/run/docker.sock
+      -v "$(pwd)":/output
+      chef/inspec exec
+      https://github.com/dev-sec/linux-baseline
+      -t docker://${CONTAINER_ID}
+      --reporter json:/output/inspec-results.json cli
+      --chef-license=accept || true
+    - cat inspec-results.json | tail -50 || true
+  after_script:
+    - docker rm -f django-inspec 2>/dev/null || true
+  artifacts:
+    paths:
+      - inspec-results.json
+    when: always
+
+zap:
+  stage: dast
+  image: docker:latest
+  script:
+    - docker stop django-app 2>/dev/null || true
+    - docker rm django-app 2>/dev/null || true
+    - docker rm zap-scan 2>/dev/null || true
+    - docker network rm zap-net 2>/dev/null || true
+    - docker volume rm zap-vol 2>/dev/null || true
+    - docker network create zap-net
+    - docker volume create zap-vol
+    - docker run -d --net zap-net --name django-app "$IMAGE_NAME" python /opt/manage.py runserver 0.0.0.0:8000
+    - sleep 10
+    - APP_IP=$(docker inspect django-app | grep '"IPAddress"' | tail -1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+')
+    - echo "App IP = [$APP_IP]"
+    - test -n "$APP_IP" || { echo "ERROR - empty application IP"; exit 1; }
+    - docker run --name zap-scan
+      --net zap-net
+      --user root
+      -v zap-vol:/zap/wrk:rw
+      ghcr.io/zaproxy/zaproxy:stable
+      zap-baseline.py
+      -t http://${APP_IP}:8000
+      -r zap-report.html
+      -J zap-report.json || true
+    - docker cp zap-scan:/zap/wrk/zap-report.html .
+    - docker cp zap-scan:/zap/wrk/zap-report.json .
+  after_script:
+    - docker stop django-app 2>/dev/null || true
+    - docker rm django-app 2>/dev/null || true
+    - docker rm zap-scan 2>/dev/null || true
+    - docker network rm zap-net 2>/dev/null || true
+    - docker volume rm zap-vol 2>/dev/null || true
+  artifacts:
+    paths:
+      - zap-report.html
+      - zap-report.json
+    when: always
+  allow_failure: true
+
+report:
+  stage: report
+  image: docker:latest
+  script:
+    - echo "=============================="
+    - echo "CONTAINER SECURITY LAB - REPORT"
+    - echo "django.nV - $(date)"
+    - echo "=============================="
+    - echo "--- 1. HADOLINT ---"
+    - cat hadolint-results.json || true
+    - echo "--- 2. TRIVY ---"
+    - cat trivy-report.json | head -100 || true
+    - echo "--- 3. DOCKER BENCH ---"
+    - cat docker-bench-results.txt | tail -30 || true
+    - echo "--- 4. INSPEC ---"
+    - cat inspec-results.json | head -100 || true
+    - echo "--- 5. ZAP ---"
+    - cat zap-report.json | head -100 || true
+    - echo "=============================="
+    - echo "SCAN COMPLETE"
+    - echo "=============================="
+  artifacts:
+    paths:
+      - hadolint-results.json
+      - trivy-report.json
+      - docker-bench-results.txt
+      - inspec-results.json
+      - zap-report.html
+      - zap-report.json
+    when: always
