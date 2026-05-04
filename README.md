@@ -3,10 +3,6 @@
 > End-to-end DevSecOps pipeline for container security analysis of the deliberately vulnerable **django.nV** application, integrating Docker image linting, vulnerability scanning, CIS benchmark checks, Linux hardening checks, DAST, and consolidated reporting.
 
 <p align="center">
-  <img src="docs/screenshots/pipeline-overview.png" alt="GitLab CI/CD pipeline overview" width="720">
-</p>
-
-<p align="center">
   <a href="#"><img alt="Status" src="https://img.shields.io/badge/status-completed-brightgreen"></a>
   <a href="#"><img alt="Security" src="https://img.shields.io/badge/focus-container%20security-blue"></a>
   <a href="#"><img alt="DevSecOps" src="https://img.shields.io/badge/area-DevSecOps-purple"></a>
